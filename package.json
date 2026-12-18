@@ -1,0 +1,25 @@
+{
+  "name": "mycards",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "server",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @mycards/server",
+    "typecheck": "tsc -p packages/engine && tsc -p packages/protocol && tsc -p server && tsc -p apps/mobile --noEmit",
+    "test": "vitest run",
+    "server": "npm run dev -w @mycards/server",
+    "mobile": "npm run start -w @mycards/mobile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

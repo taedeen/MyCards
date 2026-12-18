@@ -1,0 +1,23 @@
+{
+  "name": "@mycards/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Central MyCards game server: tables, seats, bots and WebSocket play.",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/server.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.js --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@mycards/engine": "0.1.0",
+    "@mycards/protocol": "0.1.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.20.0"
+  }
+}
