@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain ws:// is allowed: a game server on the local network (or the emulator's 10.0.2.2) often has no
+     certificate. Nearby play is plain TCP on the local network, which this file doesn't govern.
+     wss:// with a certificate the phone trusts is expected for a server on the internet. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

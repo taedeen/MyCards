@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 5.1 to 7.1: the whole icon, felt included -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#0E5A3A"
+        android:pathData="M24,8 h60 a16,16 0 0 1 16,16 v60 a16,16 0 0 1 -16,16 h-60 a16,16 0 0 1 -16,-16 v-60 a16,16 0 0 1 16,-16 z" />
+        <!-- a white card, tilted a little, with a spade -->
+        <group android:pivotX="54" android:pivotY="54" android:rotation="-8">
+            <path android:fillColor="#FFFFFF" android:strokeColor="#C9D1CC" android:strokeWidth="1"
+                android:pathData="M39,30 h30 a4,4 0 0 1 4,4 v40 a4,4 0 0 1 -4,4 h-30 a4,4 0 0 1 -4,-4 v-40 a4,4 0 0 1 4,-4 z" />
+            <group android:translateX="39.6" android:translateY="38" android:scaleX="1.2" android:scaleY="1.2">
+                <path android:fillColor="#1B1B1B"
+                    android:pathData="M12,2 C12,2 4,9 4,13.5 C4,16 6,17.5 8,17.5 C9.5,17.5 10.7,16.8 11.3,15.8 C11,18 10,20 8.5,21.5 L15.5,21.5 C14,20 13,18 12.7,15.8 C13.3,16.8 14.5,17.5 16,17.5 C18,17.5 20,16 20,13.5 C20,9 12,2 12,2 Z" />
+            </group>
+        </group>
+</vector>

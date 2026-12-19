@@ -13,6 +13,7 @@ The shared rules engine, the central game server, and an Android client that can
 | Table host | `packages/host` | Tables, seats, host controls, bots, reconnect grace, chat. Runs on the central server **or on a phone** |
 | Game server | `server` | The table host behind WebSockets (`/ws`), with a health check at `/health` |
 | Android app | `apps/mobile` | Expo / React Native app: online, offline and nearby play; lobby; Spades and Crazy Eights tables. Also runs in a browser |
+| Native Android app | `android` | The same app in plain Java (no cross-platform layer), with its own Java port of the engine and host. Plays with the Expo app over the same protocol. See [android/README.md](android/README.md) |
 
 ### Three ways to play
 
@@ -57,6 +58,11 @@ Expo Go runs Online and Offline play. **Nearby play needs the installed app** (n
 Ask a friend to join: tap **Invite friends** in the lobby to share the code and a `mycards://t/CODE` link, which opens the app with the code filled in.
 
 ### Building an installable APK
+
+The native app in `android/` is built by GitHub Actions on every change: download the APK from the
+**Native Android app** workflow run. See [android/README.md](android/README.md).
+
+For the Expo app:
 
 - With an Expo account: `npx eas-cli build -p android --profile preview`.
 - With the Android SDK installed locally: `cd apps/mobile && npx expo run:android --variant release`.
