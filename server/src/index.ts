@@ -1,2 +1,2 @@
-export { Hub, type HubOptions, DEFAULT_HUB_OPTIONS, type Connection } from './hub';
+export { Hub, type HubOptions } from '@mycards/host';
 export { startGameServer, type GameServer, type GameServerOptions } from './server';

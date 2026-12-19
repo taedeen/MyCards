@@ -1,16 +1,13 @@
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Hub, type HubOptions, openSession } from '@mycards/host';
 import { WebSocketServer } from 'ws';
-import { Hub, type HubOptions } from './hub';
-import { parseClientMessage } from './validate';
 
 export interface GameServerOptions extends Partial<HubOptions> {
   port?: number;
   host?: string;
   /** How often idle tables are swept, ms. */
   sweepIntervalMs?: number;
-  /** Messages a single connection may send per second before it is dropped. */
-  maxMessagesPerSecond?: number;
 }
 
 export interface GameServer {
@@ -22,7 +19,6 @@ export interface GameServer {
 /** Starts the HTTP + WebSocket server. WebSocket endpoint: /ws. Health check: /health. */
 export async function startGameServer(opts: GameServerOptions = {}): Promise<GameServer> {
   const hub = new Hub(opts);
-  const maxRate = opts.maxMessagesPerSecond ?? 40;
 
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.url === '/health') {
@@ -36,10 +32,7 @@ export async function startGameServer(opts: GameServerOptions = {}): Promise<Gam
 
   const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 16 * 1024 });
   wss.on('connection', (ws) => {
-    const conn = { send: (d: string) => ws.send(d), close: () => ws.close() };
-    hub.connect(conn);
-    let windowStart = Date.now();
-    let count = 0;
+    const session = openSession(hub, { send: (d) => ws.send(d), close: () => ws.close() });
     let alive = true;
     ws.on('pong', () => (alive = true));
     const heartbeat = setInterval(() => {
@@ -48,22 +41,12 @@ export async function startGameServer(opts: GameServerOptions = {}): Promise<Gam
       ws.ping();
     }, 30_000);
     ws.on('message', (data, isBinary) => {
-      const now = Date.now();
-      if (now - windowStart >= 1000) {
-        windowStart = now;
-        count = 0;
-      }
-      if (++count > maxRate) return ws.close(1008, 'Too many messages');
-      const msg = isBinary ? null : parseClientMessage(data.toString());
-      if (!msg) {
-        ws.send(JSON.stringify({ t: 'error', code: 'bad_message', message: 'Malformed message' }));
-        return;
-      }
-      hub.message(conn, msg);
+      if (isBinary) ws.send(JSON.stringify({ t: 'error', code: 'bad_message', message: 'Malformed message' }));
+      else session.receive(data.toString());
     });
     ws.on('close', () => {
       clearInterval(heartbeat);
-      hub.disconnect(conn);
+      session.closed();
     });
     ws.on('error', () => ws.close());
   });

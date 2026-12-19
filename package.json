@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "build": "npm run build -w @mycards/server",
-    "typecheck": "tsc -p packages/engine && tsc -p packages/protocol && tsc -p server && tsc -p apps/mobile --noEmit",
+    "typecheck": "tsc -p packages/engine && tsc -p packages/protocol && tsc -p packages/host && tsc -p server && tsc -p apps/mobile --noEmit",
     "test": "vitest run",
     "server": "npm run dev -w @mycards/server",
     "mobile": "npm run start -w @mycards/mobile"

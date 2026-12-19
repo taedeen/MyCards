@@ -5,17 +5,22 @@ import { colors, space } from '../theme';
 
 interface Props {
   table: TableSnapshot;
+  /** Set when this phone hosts nearby play: how others reach it. Undefined for online tables. */
+  nearby?: { address: string | null };
   onAddBot(seat: number): void;
   onClearSeat(seat: number): void;
   onStart(): void;
   onLeave(): void;
 }
 
-export function LobbyScreen({ table, onAddBot, onClearSeat, onStart, onLeave }: Props) {
+export function LobbyScreen({ table, nearby, onAddBot, onClearSeat, onStart, onLeave }: Props) {
   const full = table.seats.every((s) => s.occupied);
+  const empty = table.seats.filter((s) => !s.occupied);
   const share = () =>
     Share.share({
-      message: `Join my ${table.gameName} table on MyCards: ${inviteLink(table.code)}  (code ${table.code})`,
+      message: nearby
+        ? `Join my ${table.gameName} table on MyCards: open Nearby, then Join with address ${nearby.address ?? '(see my screen)'} and code ${table.code}. We need to be on the same Wi-Fi.`
+        : `Join my ${table.gameName} table on MyCards: ${inviteLink(table.code)}  (code ${table.code})`,
     });
 
   return (
@@ -26,6 +31,15 @@ export function LobbyScreen({ table, onAddBot, onClearSeat, onStart, onLeave }: 
         <Text style={styles.code} selectable accessibilityLabel={`Table code ${table.code.split('').join(' ')}`}>
           {table.code}
         </Text>
+        {nearby && (
+          <View style={styles.nearby}>
+            <Text style={styles.nearbyLabel}>Nearby players join at</Text>
+            <Text style={styles.nearbyAddress} selectable>
+              {nearby.address ?? 'Connect to Wi-Fi or turn on your hotspot'}
+            </Text>
+            <Text style={styles.hint}>They open Nearby → Join a nearby table, and enter this address and the code.</Text>
+          </View>
+        )}
         <Button title="Invite friends" onPress={share} />
       </Panel>
 
@@ -45,6 +59,9 @@ export function LobbyScreen({ table, onAddBot, onClearSeat, onStart, onLeave }: 
           </View>
         ))}
         {table.game === 'spades' && <Text style={styles.hint}>Seats 1 and 3 are partners, as are seats 2 and 4.</Text>}
+        {table.amHost && empty.length > 1 && (
+          <Button title="Fill empty seats with bots" kind="secondary" onPress={() => empty.forEach((s) => onAddBot(s.seat))} />
+        )}
       </Panel>
 
       {table.amHost ? (
@@ -68,4 +85,7 @@ const styles = StyleSheet.create({
   empty: { color: colors.inkMuted, fontStyle: 'italic' },
   hint: { color: colors.inkMuted, fontSize: 13 },
   wait: { color: colors.inkMuted, textAlign: 'center', fontSize: 16 },
+  nearby: { alignItems: 'center', gap: 4, paddingVertical: space(1) },
+  nearbyLabel: { color: colors.inkMuted, fontSize: 13 },
+  nearbyAddress: { color: colors.ink, fontSize: 22, fontWeight: '700' },
 });

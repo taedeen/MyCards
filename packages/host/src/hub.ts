@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import {
   GAMES,
   type GameDefinition,
@@ -30,16 +29,25 @@ export interface HubOptions {
   reconnectGraceMs: number;
   /** Tables with nobody connected and no activity for this long are removed. */
   idleTimeoutMs: number;
+  /** Messages one connection may send per second before it is dropped (abuse guard). */
+  maxMessagesPerSecond: number;
   rng: Rng;
 }
 
-export const DEFAULT_HUB_OPTIONS: HubOptions = {
+export const DEFAULT_HUB_TIMINGS: Omit<HubOptions, 'rng'> = {
   botDelayMs: 700,
   handPauseMs: 4000,
   reconnectGraceMs: 60_000,
   idleTimeoutMs: 30 * 60_000,
-  rng: cryptoRng(),
+  maxMessagesPerSecond: 40,
 };
+
+/** Random hex string from the hub's RNG (secure by default; works on phones and servers alike). */
+function randomHex(rng: Rng, chars: number): string {
+  let s = '';
+  for (let i = 0; i < chars; i++) s += '0123456789abcdef'[rng.int(16)];
+  return s;
+}
 
 /** Anything a hub can send to; a WebSocket in production. */
 export interface Connection {
@@ -88,8 +96,9 @@ class HubError extends Error {
 }
 
 /**
- * All server state: players, tables and the game in each. Transport-agnostic: the WebSocket layer
- * calls connect / message / disconnect, so the same hub can sit behind other transports later.
+ * All host state: players, tables and the game in each. Transport-agnostic: the central server's
+ * WebSockets, a phone's local-network sockets and the in-app loopback all feed it through
+ * openSession(), so every way of playing runs the same table logic.
  */
 export class Hub {
   readonly opts: HubOptions;
@@ -99,8 +108,9 @@ export class Hub {
   private conns = new Map<Connection, Player | null>();
 
   constructor(opts: Partial<HubOptions> = {}) {
-    const given = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined));
-    this.opts = { ...DEFAULT_HUB_OPTIONS, ...given };
+    const given = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)) as Partial<HubOptions>;
+    // The RNG is created here, not at import, so a phone can install its crypto polyfill first.
+    this.opts = { ...DEFAULT_HUB_TIMINGS, rng: given.rng ?? cryptoRng(), ...given };
   }
 
   stats() {
@@ -187,8 +197,8 @@ export class Hub {
       }
     } else {
       player = {
-        id: randomBytes(8).toString('hex'),
-        token: randomBytes(24).toString('base64url'),
+        id: randomHex(this.opts.rng, 16),
+        token: randomHex(this.opts.rng, 48),
         name: cleanName(msg.name),
         conn: null,
         tableCode: null,

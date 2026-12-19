@@ -1,67 +1,160 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Hub, type LanHost, lanWebSocket, loopbackWebSocket, startLanHost } from '@mycards/host';
 import { type ChatLine, type ConnectionState, GameClient, type TableSnapshot } from '@mycards/protocol';
+import { getIpAddressAsync } from 'expo-network';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { tcpSupport } from './net/tcp';
+
+/** Where the table runs. Only "online" needs the central server. */
+export type PlayMode =
+  | { kind: 'online'; url: string }
+  | { kind: 'offline' }
+  | { kind: 'nearbyHost' }
+  | { kind: 'nearbyJoin'; address: string };
+
+const keyOf = (m: PlayMode) => JSON.stringify(m);
+
+interface Backend {
+  mode: PlayMode;
+  key: string;
+  client: GameClient;
+  hub: Hub | null;
+  lan: LanHost | null;
+  offs: (() => void)[];
+}
 
 export interface GameSession {
+  mode: PlayMode | null;
   connection: ConnectionState;
+  lastError: string | null;
   table: TableSnapshot | null;
   chat: ChatLine[];
-  error: string | null;
-  clearError(): void;
-  /** Returns a connected (or connecting) client for this server and name. */
-  client(): GameClient;
+  /** Notice for the user (errors, "host closed the table"); clears itself. */
+  notice: string | null;
+  /** This phone's address while hosting nearby play. */
+  nearbyAddress: string | null;
+  /** Returns the client for this mode, starting it (and a local host, if needed) when it changes. */
+  start(mode: PlayMode): GameClient;
+  client(): GameClient | null;
+  retry(): void;
+  /** Ends the current session; a local host shuts down with it. */
   disconnect(): void;
 }
 
-/** Owns the one GameClient the app uses and mirrors its events into React state. */
-export function useGame(serverUrl: string, name: string): GameSession {
-  const ref = useRef<{ client: GameClient; url: string; offs: (() => void)[] } | null>(null);
-  const [connection, setConnection] = useState<ConnectionState>('closed');
+export function useGame(name: string): GameSession {
+  const ref = useRef<Backend | null>(null);
+  const tokens = useRef(new Map<string, string>());
+  const [mode, setMode] = useState<PlayMode | null>(null);
+  const [connection, setConnection] = useState<ConnectionState>('idle');
+  const [lastError, setLastError] = useState<string | null>(null);
   const [table, setTable] = useState<TableSnapshot | null>(null);
   const [chat, setChat] = useState<ChatLine[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [nearbyAddress, setNearbyAddress] = useState<string | null>(null);
 
-  const teardown = useCallback(() => {
-    const cur = ref.current;
-    if (!cur) return;
-    cur.offs.forEach((off) => off());
-    cur.client.close();
+  const disconnect = useCallback(() => {
+    const b = ref.current;
+    if (!b) return;
     ref.current = null;
-    setConnection('closed');
+    b.offs.forEach((off) => off());
+    if (b.client.token) tokens.current.set(b.key, b.client.token);
+    b.client.close();
+    b.hub?.shutdown();
+    b.lan?.close().catch(() => undefined);
+    setMode(null);
+    setConnection('idle');
+    setLastError(null);
     setTable(null);
     setChat([]);
+    setNearbyAddress(null);
   }, []);
 
-  const client = useCallback((): GameClient => {
-    const cur = ref.current;
-    if (cur && cur.url === serverUrl) {
-      if (cur.client.name !== name) cur.client.setName(name);
-      return cur.client;
-    }
-    const token = cur?.client.token;
-    teardown();
-    const c = new GameClient({ url: serverUrl, name, token });
-    const offs = [
-      c.on('state', setConnection),
-      c.on('table', (t) => setTable(t)),
-      c.on('left', () => {
-        setTable(null);
-        setChat([]);
-      }),
-      c.on('chat', (line) => setChat((prev) => [...prev.slice(-49), line])),
-      c.on('error', (e) => setError(e.message)),
-    ];
-    ref.current = { client: c, url: serverUrl, offs };
-    c.connect();
-    return c;
-  }, [serverUrl, name, teardown]);
+  const start = useCallback(
+    (m: PlayMode): GameClient => {
+      const key = keyOf(m);
+      const cur = ref.current;
+      if (cur && cur.key === key && cur.client.state !== 'closed') {
+        if (cur.client.name !== name) cur.client.setName(name);
+        return cur.client;
+      }
+      disconnect();
 
-  useEffect(() => teardown, [teardown]);
+      let hub: Hub | null = null;
+      let client: GameClient;
+      const token = tokens.current.get(key);
+      if (m.kind === 'online') {
+        client = new GameClient({ url: m.url, name, token });
+      } else if (m.kind === 'nearbyJoin') {
+        const { net, reason } = tcpSupport();
+        if (!net) throw new Error(reason ?? 'Nearby play is not available');
+        client = new GameClient({ url: `tcp://${m.address}`, name, token, WebSocketImpl: lanWebSocket(net) });
+      } else {
+        // Offline and nearby hosting: this phone runs the table itself.
+        hub = new Hub();
+        client = new GameClient({ url: 'local://', name, WebSocketImpl: loopbackWebSocket(hub) });
+      }
+
+      const backend: Backend = { mode: m, key, client, hub, lan: null, offs: [] };
+      backend.offs = [
+        client.on('state', (s) => {
+          setConnection(s);
+          setLastError(client.lastError);
+        }),
+        client.on('table', setTable),
+        client.on('left', () => {
+          setTable(null);
+          setChat([]);
+          // A nearby host that closes its table is gone for good: stop trying to reach it.
+          if (m.kind === 'nearbyJoin' && ref.current === backend) {
+            disconnect();
+            setNotice('The host closed the table.');
+          }
+        }),
+        client.on('chat', (line) => setChat((prev) => [...prev.slice(-49), line])),
+        client.on('error', (e) => setNotice(e.message)),
+      ];
+      ref.current = backend;
+      setMode(m);
+      client.connect();
+
+      if (m.kind === 'nearbyHost' && hub) {
+        const { net, reason } = tcpSupport();
+        if (!net) {
+          setNotice(reason);
+        } else {
+          startLanHost(hub, net)
+            .then(async (lan) => {
+              if (ref.current !== backend) return void lan.close();
+              backend.lan = lan;
+              const ip = await getIpAddressAsync().catch(() => null);
+              setNearbyAddress(ip && ip !== '0.0.0.0' ? ip : null);
+            })
+            .catch((e: Error) => setNotice(`Could not start hosting: ${e.message}`));
+        }
+      }
+      return client;
+    },
+    [name, disconnect],
+  );
+
+  useEffect(() => disconnect, [disconnect]);
 
   useEffect(() => {
-    if (!error) return;
-    const t = setTimeout(() => setError(null), 4000);
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 5000);
     return () => clearTimeout(t);
-  }, [error]);
+  }, [notice]);
 
-  return { connection, table, chat, error, clearError: () => setError(null), client, disconnect: teardown };
+  return {
+    mode,
+    connection,
+    lastError,
+    table,
+    chat,
+    notice,
+    nearbyAddress,
+    start,
+    client: () => ref.current?.client ?? null,
+    retry: () => ref.current?.client.retry(),
+    disconnect,
+  };
 }

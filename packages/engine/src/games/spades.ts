@@ -3,7 +3,7 @@ import { type BaseView, type GameDefinition, IllegalMoveError, clone, findLegal 
 import { type Rng, shuffle } from '../rng';
 
 export interface SpadesRules {
-  /** First team to reach this score (and lead) wins. */
+  /** First team to reach this score (and lead) wins; a team at minus this score loses. */
   targetScore: number;
   /** Allow a bid of 0 ("nil"): +100 if the bidder takes no tricks, −100 otherwise. */
   nil: boolean;
@@ -154,6 +154,10 @@ function scoreHand(state: SpadesState): void {
   const [a, b] = state.scores;
   const target = state.rules.targetScore;
   if ((a >= target || b >= target) && a !== b) {
+    state.phase = 'gameOver';
+    state.winnerTeam = a > b ? 0 : 1;
+  } else if ((a <= -target || b <= -target) && a !== b) {
+    // A team sunk to minus the target loses, so a game cannot run forever.
     state.phase = 'gameOver';
     state.winnerTeam = a > b ? 0 : 1;
   } else {

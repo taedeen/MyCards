@@ -145,3 +145,25 @@ describe('spades', () => {
     expect(() => spades.parseRules({ nil: 'yes' })).toThrow();
   });
 });
+
+describe('spades game end', () => {
+  it('ends the game when a team sinks to minus the target score', () => {
+    const base = spades.setup(4, { ...spades.defaultRules, targetScore: 100 }, seededRng(12));
+    const s: SpadesState = {
+      ...base,
+      phase: 'playing',
+      bids: [0, 2, 0, 2],
+      tricksWon: [1, 6, 5, 0],
+      scores: [-20, 10],
+      bags: [0, 0],
+      turn: 3,
+      trick: [{ seat: 0, card: '2H' }, { seat: 1, card: '3H' }, { seat: 2, card: '4H' }],
+      hands: [[], [], [], ['5H']],
+    };
+    // Both nils fail for team 0 (−200) → −220; team 1 makes 4 of 4 bid... plus overtricks.
+    const r = spades.applyMove(s, 3, { type: 'play', card: '5H' }, seededRng(1));
+    expect(r.scores[0]).toBeLessThanOrEqual(-100);
+    expect(r.phase).toBe('gameOver');
+    expect(r.winnerTeam).toBe(1);
+  });
+});

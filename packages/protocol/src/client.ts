@@ -1,16 +1,27 @@
 import type { GameId } from '@mycards/engine';
 import { type ChatLine, type ClientMessage, PROTOCOL_VERSION, type ServerMessage, type TableSnapshot } from './messages';
+import type { WebSocketFactory, WebSocketLike } from './socketLike';
 
-export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed';
+/**
+ * - connecting: first attempt in progress.
+ * - open: connected and greeted by the host.
+ * - reconnecting: the connection dropped after working; retrying with backoff.
+ * - unreachable: the first attempt failed or timed out; no automatic retries (call retry()).
+ * - closed: closed on purpose.
+ */
+export type ConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'unreachable' | 'closed';
 
 export interface GameClientOptions {
+  /** ws://, wss://, or a transport-specific address (tcp://host:port, local://). */
   url: string;
   name: string;
   /** Resume token from a previous session, to take your seat back. */
   token?: string;
-  /** WebSocket constructor; defaults to the global one (browsers, React Native, Node 22+). */
-  WebSocketImpl?: typeof WebSocket;
-  /** Max delay between reconnect attempts, ms. */
+  /** Socket constructor; defaults to the global WebSocket (browsers, React Native, Node 22+). */
+  WebSocketImpl?: WebSocketFactory;
+  /** Give up on one attempt if the host has not greeted us within this time, ms. */
+  connectTimeoutMs?: number;
+  /** Max delay between reconnect attempts after a drop, ms. */
   maxBackoffMs?: number;
 }
 
@@ -25,20 +36,25 @@ type Events = {
 type Listener<K extends keyof Events> = (payload: Events[K]) => void;
 
 /**
- * A WebSocket connection to the game server that reconnects with backoff and resumes its seat
- * using the server-issued token. Used by the Android app and by the server's integration tests.
+ * A connection to a table host (the central server, a nearby phone, or this phone) that
+ * reconnects after drops and resumes its seat using the host-issued token.
  */
 export class GameClient {
-  private ws: WebSocket | null = null;
+  private ws: WebSocketLike | null = null;
   private listeners = new Map<keyof Events, Set<(payload: never) => void>>();
   private attempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private closedByUser = false;
   private queue: ClientMessage[] = [];
   private ready = false;
+  /** True once any attempt has been greeted; only then do drops trigger automatic reconnects. */
+  private everConnected = false;
 
-  state: ConnectionState = 'closed';
+  state: ConnectionState = 'idle';
+  /** Why the last attempt failed, for display. */
+  lastError: string | null = null;
   token: string | undefined;
   playerId: string | undefined;
   name: string;
@@ -47,6 +63,10 @@ export class GameClient {
   constructor(private readonly opts: GameClientOptions) {
     this.token = opts.token;
     this.name = opts.name;
+  }
+
+  get url(): string {
+    return this.opts.url;
   }
 
   on<K extends keyof Events>(event: K, fn: Listener<K>): () => void {
@@ -64,6 +84,7 @@ export class GameClient {
   }
 
   private setState(s: ConnectionState): void {
+    if (this.state === s) return;
     this.state = s;
     this.emit('state', s);
   }
@@ -73,40 +94,86 @@ export class GameClient {
     this.open();
   }
 
+  /** Tries again after "unreachable" (or right away while waiting to reconnect). */
+  retry(): void {
+    if (this.state !== 'unreachable' && this.state !== 'reconnecting') return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.attempts = 0;
+    this.closedByUser = false;
+    this.open();
+  }
+
   private open(): void {
-    const WS = this.opts.WebSocketImpl ?? globalThis.WebSocket;
-    this.setState(this.attempts === 0 ? 'connecting' : 'reconnecting');
+    const WS = this.opts.WebSocketImpl ?? (globalThis.WebSocket as unknown as WebSocketFactory);
+    this.setState(this.everConnected ? 'reconnecting' : 'connecting');
     this.ready = false;
-    const ws = new WS(this.opts.url);
+    let ws: WebSocketLike;
+    try {
+      ws = new WS(this.opts.url);
+    } catch (e) {
+      this.ws = null;
+      this.onAttemptFailed(`Bad address: ${(e as Error).message}`);
+      return;
+    }
     this.ws = ws;
+    this.connectTimer = setTimeout(() => this.lose(ws, 'The host did not answer in time'), this.opts.connectTimeoutMs ?? 10_000);
     ws.onopen = () => {
-      this.attempts = 0;
+      if (this.ws !== ws) return;
       ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: this.name, token: this.token } satisfies ClientMessage));
       this.pingTimer = setInterval(() => this.sendNow({ t: 'ping' }), 20_000);
     };
-    ws.onmessage = (ev) => this.handle(String(ev.data));
-    ws.onclose = () => {
-      if (this.pingTimer) clearInterval(this.pingTimer);
-      this.pingTimer = null;
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.ready = false;
-      if (this.closedByUser) {
-        this.setState('closed');
-        return;
-      }
-      this.scheduleReconnect();
+    ws.onmessage = (ev) => {
+      if (this.ws === ws) this.handle(String(ev.data));
     };
-    ws.onerror = () => {
-      /* onclose follows */
-    };
+    // Some platforms report a failed connection only through onerror, never onclose,
+    // so either one ends the attempt.
+    ws.onerror = () => this.lose(ws, this.ready ? 'Connection lost' : 'Could not connect');
+    ws.onclose = () => this.lose(ws, this.ready ? 'Connection lost' : 'Could not connect');
   }
 
-  private scheduleReconnect(): void {
+  /** Ends the given socket's attempt or session, once, and decides what happens next. */
+  private lose(ws: WebSocketLike, reason: string): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    try {
+      ws.close();
+    } catch {
+      /* already closed */
+    }
+    this.clearTimers();
+    this.ready = false;
+    if (this.closedByUser) {
+      this.setState('closed');
+      return;
+    }
+    this.onAttemptFailed(reason);
+  }
+
+  private onAttemptFailed(reason: string): void {
+    this.lastError = reason;
+    if (!this.everConnected) {
+      // Never reached the host: stop, and drop anything the user tapped meanwhile so it
+      // is not replayed by surprise if the host appears later.
+      this.queue = [];
+      this.setState('unreachable');
+      return;
+    }
     this.setState('reconnecting');
     const delay = Math.min(this.opts.maxBackoffMs ?? 15_000, 500 * 2 ** this.attempts);
     this.attempts += 1;
-    this.reconnectTimer = setTimeout(() => this.open(), delay);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.open();
+    }, delay);
+  }
+
+  private clearTimers(): void {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.connectTimer = null;
+    this.pingTimer = null;
   }
 
   private handle(raw: string): void {
@@ -118,10 +185,15 @@ export class GameClient {
     }
     switch (msg.t) {
       case 'welcome':
+        if (this.connectTimer) clearTimeout(this.connectTimer);
+        this.connectTimer = null;
         this.token = msg.token;
         this.playerId = msg.playerId;
         this.name = msg.name;
         this.ready = true;
+        this.everConnected = true;
+        this.attempts = 0;
+        this.lastError = null;
         this.setState('open');
         this.emit('welcome', msg);
         for (const m of this.queue.splice(0)) this.sendNow(m);
@@ -138,6 +210,12 @@ export class GameClient {
         this.emit('chat', msg.line);
         break;
       case 'error':
+        if (msg.code === 'version_mismatch' && !this.ready && this.ws) {
+          // Retrying cannot help; stop and say why.
+          this.everConnected = false;
+          this.lose(this.ws, msg.message);
+          return;
+        }
         this.emit('error', { code: msg.code, message: msg.message });
         break;
       case 'pong':
@@ -149,27 +227,30 @@ export class GameClient {
     if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m));
   }
 
-  /** Sends now if connected, else queues until the next successful hello. */
+  /** Sends now if connected, else queues until the next successful greeting. */
   send(m: ClientMessage): void {
     if (this.ready) this.sendNow(m);
-    else this.queue.push(m);
+    else if (this.state === 'connecting' || this.state === 'reconnecting') this.queue.push(m);
+    else this.emit('error', { code: 'not_connected', message: 'Not connected to a table host' });
   }
 
   close(): void {
     this.closedByUser = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close();
-    if (!this.ws) this.setState('closed');
+    this.reconnectTimer = null;
+    this.queue = [];
+    if (this.ws) this.lose(this.ws, 'Closed');
+    else this.setState('closed');
   }
 
-  /** Drops the socket without telling the server, as a lost network would (for tests and app backgrounding). */
+  /** Drops the socket without telling the host, as a lost network would (for tests). */
   dropConnection(): void {
-    this.ws?.close();
+    if (this.ws) this.lose(this.ws, 'Connection lost');
   }
 
   setName(name: string): void {
     this.name = name;
-    this.send({ t: 'setName', name });
+    if (this.ready) this.send({ t: 'setName', name });
   }
   createTable(game: GameId, opts: { seats?: number; rules?: Record<string, unknown> } = {}): void {
     this.send({ t: 'createTable', game, ...opts });
