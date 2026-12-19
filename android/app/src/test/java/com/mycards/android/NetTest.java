@@ -175,8 +175,10 @@ public class NetTest {
         loop.await("game over", () -> "gameOver".equals(host.status()) && "gameOver".equals(a.status())
                 && "gameOver".equals(b.status()), 60_000);
         loop.run(() -> {
-            assertEquals(1, a.table.optInt("mySeat"));
-            assertEquals("Cy", host.table.optJSONArray("seats").optJSONObject(2).optString("name"));
+            // the guests joined at the same moment, so either may have the first open seat
+            int seatA = a.table.optInt("mySeat"), seatB = b.table.optInt("mySeat");
+            assertEquals(3, seatA + seatB);
+            assertEquals("Cy", host.table.optJSONArray("seats").optJSONObject(seatB).optString("name"));
             // nobody else's cards reach a guest
             assertTrue(a.table.optJSONObject("view").has("hand"));
             assertFalse(a.table.optJSONObject("view").has("hands"));
