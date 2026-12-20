@@ -1,0 +1,12 @@
+{
+  "name": "@mycards/host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Table host: runs tables, seats and bots. Platform-neutral, so it runs on the central server or on a phone.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": {
+    "@mycards/engine": "0.1.0",
+    "@mycards/protocol": "0.1.0"
+  }
+}

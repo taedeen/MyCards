@@ -1,0 +1,91 @@
+name: Native Android app
+
+on:
+  push:
+    branches: ["**"]          # any branch that changes the app, so a change is built before it is merged
+    tags: ["android-v*"]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  release:
+    types: [published]        # a release published on GitHub's web page gets the APK attached
+  workflow_dispatch:
+
+permissions:
+  contents: write          # only to attach the APK to a release when an android-v* tag is pushed
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Unit tests (rules, hub, nearby sockets)
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest
+
+      - name: "Lint (Android 5.1 and up: no call that an older Android does not have)"
+        run: ./gradlew --no-daemon lintDebug
+
+      - name: Signing key (from the repository's secrets)
+        id: key
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/mycards.jks"
+            echo "keystore=$RUNNER_TEMP/mycards.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No ANDROID_SIGNING_KEY secret: building a debug APK (see android/README.md)."
+          fi
+
+      - name: Build the APK
+        env:
+          MYCARDS_KEYSTORE: ${{ steps.key.outputs.keystore }}
+          MYCARDS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYCARDS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYCARDS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MYCARDS_SERVER_URL: ${{ vars.MYCARDS_SERVER_URL }}     # the game server filled in on the Online tab
+        run: |
+          if [ -n "$MYCARDS_KEYSTORE" ]; then
+            ./gradlew --no-daemon assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk MyCards.apk
+          else
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk MyCards-debug.apk
+          fi
+          rm -f "$RUNNER_TEMP/mycards.jks"
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyCards-android-${{ github.sha }}
+          path: android/MyCards*.apk
+
+      - name: Keep the lint report when it fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report-${{ github.sha }}
+          path: android/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+      - name: Attach to the release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          gh release upload "$TAG" MyCards*.apk --clobber \
+            || gh release create "$TAG" MyCards*.apk --title "MyCards for Android ${TAG#android-v}" --notes "APK built from ${GITHUB_SHA}."

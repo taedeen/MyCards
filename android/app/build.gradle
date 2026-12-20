@@ -1,0 +1,68 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.mycards.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.mycards.android'
+        minSdkVersion 22          // Android 5.1 and later
+        targetSdkVersion 35
+        versionCode 1
+        versionName '0.1.0'
+        // The game server filled in on the Online tab. Set the repository variable MYCARDS_SERVER_URL
+        // (GitHub → Settings → Secrets and variables → Actions → Variables) to build it in; players can change it.
+        def server = (System.getenv('MYCARDS_SERVER_URL') ?: '').trim().replace('\\', '').replace('"', '')
+        buildConfigField 'String', 'DEFAULT_SERVER', "\"${server ?: 'ws://10.0.2.2:8080/ws'}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            // set by the CI workflow from repository secrets (see README); a local build stays unsigned
+            def ks = System.getenv('MYCARDS_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('MYCARDS_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('MYCARDS_KEY_ALIAS')
+                keyPassword System.getenv('MYCARDS_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (System.getenv('MYCARDS_KEYSTORE')) signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    lint {
+        disable 'MissingTranslation'
+        // anything newer than Android 5.1 must be guarded (ui/Compat.java); the build fails if it isn't
+        checkOnly 'NewApi', 'InlinedApi'
+        fatal 'NewApi'
+        abortOnError true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.all {
+            // the engine, hub and sockets are plain Java: run them on the JVM, with the real org.json
+            testLogging { events 'failed'; exceptionFormat 'full' }
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'    // android.jar's org.json is only stubs on the JVM
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@mycards/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Wire protocol between MyCards clients and the game server, plus a reconnecting client.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": {
+    "@mycards/engine": "0.1.0"
+  }
+}
